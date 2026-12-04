@@ -11,7 +11,7 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
+│   ├── src/data/modules.ts              22个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
@@ -67,7 +67,9 @@ npm run dev
 | 优雅停服 | `drain` | 优雅停服 | 停服时间、排空窗口、未完成任务 |
 | 告警规则 | `alert` | 告警规则 | 规则名称、监控指标、告警阈值 |
 | 检查点 | `checkpoint` | 检查点 | 检查点名称、快照时间、恢复位置 |
-| 死信队列 | `deadletter` | 死信 | 死信编号、原始队列、失败原因 |
+| 死信队列 | `deadletter` | 死信 | 死信编号、原始队列、失败原因、重投次数、策略名称、重投状态、退避截止 |
+| 尝试台账 | `attempt` | 尝试记录 | 台账编号、死信编号、失败轮次、尝试序号、完成时间、处理结果 |
+| 重试许可 | `permit` | 重试许可 | 许可编号、死信编号、许可类型、尝试序号、策略版本、上限快照、退避截止 |
 | 命名空间 | `namespace` | 命名空间 | 空间名称、隔离级别、资源限制 |
 | 熔断规则 | `circuit` | 熔断规则 | 规则名称、失败阈值、半开探测 |
 
@@ -77,3 +79,20 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 重试许可流转
+
+死信重投必须凭重试许可办理，判定与核账逻辑集中在 `app/services/permitflow.py`，
+专用入口挂在 `/api/flow/*`（注册在通配资源路由之前）：
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /api/flow/failures` | 上报失败轮次，写尝试台账；同一失败轮次重复提交只算一次 |
+| `POST /api/flow/permits` | 发放重投许可：最近完成尝试次数 < 最大次数，且已到退避截止 |
+| `POST /api/flow/dispatch` | 死信凭有效许可发出任务，无许可不得重投 |
+| `POST /api/flow/extensions` | 人工延期：顺延退避截止，EX 独立序号不占尝试编号 |
+| `POST /api/flow/receipts` | 执行器回执：启动回执补登实际启动时间并按许可版本核账，结果回执回写尝试台账 |
+| `POST /api/flow/policies/adjust` | 调整上限/退避：策略版本 +1，未实际启动的许可作废并可按新规则重办 |
+
+许可发放时快照策略版本与上限；迟到的启动回执按许可上的版本核账，
+已实际启动的消耗旧版上限，未启动的作废后按新规则重新办理。
